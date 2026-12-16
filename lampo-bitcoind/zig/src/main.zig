@@ -60,7 +60,6 @@ const Node = struct {
     }
 
     fn call(self: *Node, method: []const u8, args: []const std.json.Value) !std.json.Value {
-        self.freeLast();
         if (!self.ready) return error.InitHasNotRun;
         const id = self.next_id;
         self.next_id += 1;
@@ -94,34 +93,43 @@ const Node = struct {
             .response_writer = &response.writer,
         }) catch return error.TransportError;
 
-        const body = response.written();
+        return self.parseResponse(response.written());
+    }
+
+    fn parseResponse(self: *Node, body: []const u8) !std.json.Value {
         if (body.len == 0) return error.EmptyBody;
         var parsed = std.json.parseFromSlice(std.json.Value, self.allocator, body, .{}) catch {
             return error.InvalidJson;
         };
-        errdefer parsed.deinit();
+        defer parsed.deinit();
 
         if (sdk.objectGet(parsed.value, "error")) |err_value| {
-            if (err_value != .null) {
-                // Keep the parsed tree alive only for the error name. The
-                // daemon sees the JSON-RPC error code; the message is the
-                // error name because Zig errors cannot carry the bitcoind string.
-                parsed.deinit();
-                return error.BitcoindError;
-            }
+            if (err_value != .null) return error.BitcoindError;
         }
-        const result = sdk.objectGet(parsed.value, "result") orelse {
-            parsed.deinit();
-            return error.NoResult;
-        };
+        const result = sdk.objectGet(parsed.value, "result") orelse return error.NoResult;
         // The handler must return a Value whose strings outlive the response.
-        // Leak the parse arena into the process allocator by cloning.
         const cloned = try cloneValue(self.allocator, result);
-        parsed.deinit();
+        self.freeLast();
         self.last_result = cloned;
         return cloned;
     }
 };
+
+test "RPC errors leave the plugin ready for the next response" {
+    var node = Node{ .io = std.testing.io, .allocator = std.testing.allocator };
+    defer node.deinit();
+    try std.testing.expectError(error.BitcoindError, node.parseResponse(
+        \\{"error":{"code":-27,"message":"already in block chain"},"result":null}
+    ));
+    try std.testing.expectError(error.NoResult, node.parseResponse(
+        \\{"error":null,"id":2}
+    ));
+    const result = try node.parseResponse(
+        \\{"error":null,"result":{"chain":"regtest"}}
+    );
+    try std.testing.expectEqualStrings("regtest", sdk.objectGetString(result, "chain").?);
+    _ = try node.parseResponse("{\"result\":1}");
+}
 
 fn freeValue(allocator: std.mem.Allocator, value: std.json.Value) void {
     switch (value) {
