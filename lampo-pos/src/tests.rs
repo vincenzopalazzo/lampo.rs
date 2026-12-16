@@ -119,7 +119,20 @@ async fn tcp_notification_ack_and_shutdown() {
         assert!(task.await.unwrap_err().is_cancelled());
         let reg = open(dir.path(), false).unwrap();
         assert_eq!(reg.pending().unwrap().len(), 1);
+        // Reconnect with the same identity without waiting for remote EOF first.
+        let restarted = tokio::spawn(reg.listen(addr, updated));
+        let (stream, _) = socket.accept().await.unwrap();
+        let reconnected = tokio::spawn(lightning_net_tokio::setup_inbound(
+            manager.clone(),
+            stream.into_std().unwrap(),
+        ));
         closed.await.unwrap();
+        while manager.peer_by_node_id(&terminal).is_none() {
+            tokio::task::yield_now().await;
+        }
+        restarted.abort();
+        assert!(restarted.await.unwrap_err().is_cancelled());
+        reconnected.await.unwrap();
     })
     .await
     .unwrap();

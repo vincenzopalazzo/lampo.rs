@@ -320,16 +320,14 @@ impl Register {
             replies: Mutex::default(),
             wake: Notify::new(),
         });
-        let peer = tokio::spawn(peer::run(
-            self.keys.clone(),
-            self.merchant,
-            addr,
-            handler.clone(),
-        ));
-        let _stop = StopPeer(peer.abort_handle());
+        // Drop the peer (and close its socket) before releasing the register lock.
+        let peer = peer::run(self.keys.clone(), self.merchant, addr, handler.clone());
         tokio::pin!(peer);
         loop {
-            let input = tokio::select! { r=&mut peer=>return r?, msg=rx.recv()=>msg.ok_or_else(||anyhow!("peer stopped"))? };
+            let input = tokio::select! {
+                result = &mut peer => return result,
+                msg = rx.recv() => msg.ok_or_else(|| anyhow!("peer stopped"))?,
+            };
             // Keep the writer and its lock scoped to this task, including during cancellation.
             let (reply, updated) = tokio::task::block_in_place(|| self.process(input))?;
             if let Some(reply) = reply {
@@ -350,12 +348,5 @@ impl Register {
                 changed.notify_one();
             }
         }
-    }
-}
-
-struct StopPeer(tokio::task::AbortHandle);
-impl Drop for StopPeer {
-    fn drop(&mut self) {
-        self.0.abort();
     }
 }

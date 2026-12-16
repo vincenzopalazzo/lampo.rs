@@ -1,4 +1,4 @@
-use std::net::SocketAddr;
+use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -11,14 +11,15 @@ use lightning::ln::peer_handler::{
 use lightning::onion_message::messenger::{DefaultMessageRouter, OnionMessenger};
 use lightning::routing::gossip::NetworkGraph;
 use lightning::sign::EntropySource;
-use lightning_net_tokio::connect_outbound;
+use lightning_net_tokio::setup_outbound;
 
 use crate::{Handler, Keys, Log};
 
-struct Disconnect<F: Fn()>(F);
-impl<F: Fn()> Drop for Disconnect<F> {
+struct Disconnect(TcpStream);
+impl Drop for Disconnect {
     fn drop(&mut self) {
-        (self.0)();
+        // The read task owns another descriptor and can outlive its completion future.
+        let _ = self.0.shutdown(Shutdown::Both);
     }
 }
 
@@ -57,10 +58,16 @@ pub(super) async fn run(
         Log,
         keys,
     ));
-    // The net-tokio connection task outlives its completion future.
-    let _disconnect = Disconnect(|| manager.disconnect_all_peers());
     loop {
-        if let Some(closed) = connect_outbound(manager.clone(), merchant, addr).await {
+        let connect = async {
+            let stream = tokio::net::TcpStream::connect(addr).await?.into_std()?;
+            let guard = Disconnect(stream.try_clone()?);
+            std::io::Result::Ok((stream, guard))
+        };
+        if let Ok(Ok((stream, _disconnect))) =
+            tokio::time::timeout(Duration::from_secs(10), connect).await
+        {
+            let closed = setup_outbound(manager.clone(), merchant, stream);
             tokio::pin!(closed);
             let mut timer = tokio::time::interval(Duration::from_secs(10));
             loop {
