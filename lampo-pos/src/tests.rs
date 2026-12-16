@@ -226,6 +226,46 @@ fn recovery_and_replay() {
 }
 
 #[test]
+fn abrupt_exit_preserves_one_unseen_sale() {
+    const CHILD_DIR: &str = "LAMPO_POS_EXIT_TEST_DIR";
+    if let Some(dir) = std::env::var_os(CHILD_DIR) {
+        let mut reg = open(Path::new(&dir), true).unwrap();
+        reg.checkout(1, 500, "espresso".into()).unwrap();
+        assert!(reg.process(message(&reg, 0, 7, 500000)).unwrap().1);
+        // Skip all destructors, including the register and directory lock.
+        std::process::exit(73);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "tests::abrupt_exit_preserves_one_unseen_sale"])
+        .env(CHILD_DIR, dir.path())
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(73));
+    let mut reg = open(dir.path(), false).unwrap();
+    let receipts = reg.pending().unwrap();
+    assert_eq!(receipts.len(), 1);
+    assert!(!reg.process(message(&reg, 0, 7, 500000)).unwrap().1);
+    assert_eq!(reg.pending().unwrap(), receipts);
+}
+
+#[test]
+fn wrong_device_and_corrupt_snapshot_fail_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = open(dir.path(), true).unwrap();
+    let peer = reg.merchant;
+    drop(reg);
+    assert!(Register::open(dir.path(), &[8; 32], peer, template(), false).is_err());
+    let path = dir.path().join("register");
+    let mut buf = std::fs::read(&path).unwrap();
+    *buf.last_mut().unwrap() ^= 1;
+    std::fs::write(&path, &buf).unwrap();
+    assert!(open(dir.path(), false).is_err());
+    assert!(open(dir.path(), true).is_err());
+    assert_eq!(std::fs::read(path).unwrap(), buf);
+}
+
+#[test]
 fn failed_commit_poisons_writer() {
     let dir = tempfile::tempdir().unwrap();
     let mut r = open(dir.path(), true).unwrap();
