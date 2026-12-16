@@ -1,0 +1,18 @@
+[workspace]
+
+[package]
+name = "lampo-pos"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+anyhow = "1"
+bitcoin = "0.32"
+lightning = { git = "https://github.com/vincenzopalazzo/rust-lightning", rev = "4e0775a82ae72bd695269cd864d018e87ecc91e0" }
+lightning-net-tokio = { git = "https://github.com/vincenzopalazzo/rust-lightning", rev = "4e0775a82ae72bd695269cd864d018e87ecc91e0" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+tempfile = "3"
+
+[profile.dev]
+debug = 0
