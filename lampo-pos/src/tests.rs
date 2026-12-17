@@ -142,6 +142,10 @@ fn merchant() -> Keys {
     Arc::new(KeysManager::new(&[9; 32], 123, 4, false, Log))
 }
 
+fn issuer() -> Keypair {
+    Keypair::from_seckey_slice(&Secp256k1::new(), &[11; 32]).unwrap()
+}
+
 fn template() -> Offer {
     let keys = merchant();
     let id = keys.get_node_id(Recipient::Node).unwrap();
@@ -153,7 +157,7 @@ fn template() -> Offer {
         &*keys,
         &Secp256k1::new(),
     );
-    OfferBuilder::new(id)
+    OfferBuilder::new(issuer().public_key())
         .chain(Network::Regtest)
         .path(path)
         .supports_payment_notifications()
@@ -166,18 +170,21 @@ fn open(dir: &Path, init: bool) -> Result<Register> {
     Register::open(
         dir,
         &[7; 32],
-        offer.issuer_signing_pubkey().unwrap(),
+        merchant().get_node_id(Recipient::Node).unwrap(),
         offer,
         init,
     )
 }
 
 fn message(reg: &Register, index: usize, byte: u8, amount: u64) -> Input {
+    signed_message(reg, index, byte, amount, &issuer())
+}
+
+fn signed_message(reg: &Register, index: usize, byte: u8, amount: u64, signer: &Keypair) -> Input {
     let id = reg.offers[index].0;
     let token = reg.terminal.order(&id).unwrap().payment_token;
     let secp = Secp256k1::new();
     let keys = merchant();
-    let pair = Keypair::from_secret_key(&secp, &keys.get_node_secret_key());
     let preimage = PaymentPreimage([byte; 32]);
     let msg = UnsignedPaymentNotification::new(
         &*keys,
@@ -186,12 +193,37 @@ fn message(reg: &Register, index: usize, byte: u8, amount: u64) -> Input {
         preimage,
         amount,
     )
-    .sign_with_keys(&pair, &secp);
+    .sign_with_keys(signer, &secp);
     Input::Notification(
         Box::new(msg),
         PosNotificationContext::NotificationPath { order_id: id.0 },
         None,
     )
+}
+
+#[test]
+fn orders_keep_template_issuer_across_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut reg = open(dir.path(), true).unwrap();
+    let expected = reg.template.issuer_signing_pubkey().unwrap();
+    assert_ne!(expected, reg.merchant);
+    let first: Offer = reg
+        .checkout(1, 500, "coffee".into())
+        .unwrap()
+        .parse()
+        .unwrap();
+    drop(reg);
+    let mut reg = open(dir.path(), false).unwrap();
+    let second: Offer = reg.checkout(2, 300, "tea".into()).unwrap().parse().unwrap();
+    for order in [&first, &second] {
+        assert_eq!(order.issuer_signing_pubkey(), Some(expected));
+    }
+    let peer = Keypair::from_secret_key(&Secp256k1::new(), &merchant().get_node_secret_key());
+    let wrong = signed_message(&reg, 0, 1, 500000, &peer);
+    assert!(!reg.process(wrong).unwrap().1);
+    assert!(reg.pending().unwrap().is_empty());
+    assert!(reg.process(message(&reg, 0, 1, 500000)).unwrap().1);
+    assert_eq!(reg.pending().unwrap().len(), 1);
 }
 
 #[test]

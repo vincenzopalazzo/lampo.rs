@@ -6,6 +6,8 @@ Run `cargo test --locked` here to exercise signed notifications over local TCP w
 
 Provision a private local directory (`0700`) outside the repo. Store a fresh 32-byte random binary `device.seed` there, plus the merchant's authenticated peer public key in `merchant.pub` (hex) and its regtest template offer in `template` (text). Never use wallet keys. Protect the directory: the register includes preimages and assumes trusted storage. Its checksum detects accidental corruption, not malicious rollback.
 
+Authenticate the template during provisioning. LDK reads `offer_issuer_id` from it to seal orders and verify signed notifications. Reuse the same template across orders and restarts: creating a fresh template in this LDK revision generates a new issuer key. `merchant.pub` identifies the Lightning peer for the connection and notification path. It can differ from the issuer key.
+
 ```sh
 cargo run --locked --example espresso -- "$DIR" init
 cargo run --locked --example espresso -- "$DIR" order 1
