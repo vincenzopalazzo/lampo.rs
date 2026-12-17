@@ -7,6 +7,19 @@ on:
     branches: [main]
 
 jobs:
+  pos:
+    name: Regtest terminal
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: lampo-pos
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+
   check:
     name: Build
     runs-on: ubuntu-latest
